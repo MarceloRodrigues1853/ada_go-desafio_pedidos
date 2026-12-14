@@ -217,20 +217,24 @@ class SanityContextRetriever:
                     outline = _tool_text(outline_result)
                     stage = "gemini_selection"
                     selection = self.router.select_entries(question, outline)
-                    if not selection["kb_id"] or not selection["paths"]:
+                    if not selection["paths"]:
                         return []
                     stage = "sanity_read"
                     try:
-                        result = await client.call_tool(
-                            "knowledge_base_read",
-                            _knowledge_base_arguments(selection),
+                        tools = await client.list_tools()
+                        request = _knowledge_base_read_request(
+                            {tool.name for tool in tools.tools}, selection
                         )
+                        if request is None:
+                            return []
+                        name, arguments = request
+                        result = await client.call_tool(name, arguments)
                     except Exception as error:
                         _log_sanity_read_failure(selection, "call_failed", error)
                         raise
                     if result.is_error:
                         _log_sanity_read_failure(selection, "tool_error")
-                        raise RuntimeError("Sanity Context recusou knowledge_base_read")
+                        raise RuntimeError("Sanity Context recusou a leitura da base")
                     if not any(getattr(block, "text", None) for block in result.content):
                         _log_sanity_read_failure(selection, "no_text")
                     return _tool_entries(result, selection["paths"])
@@ -281,6 +285,18 @@ def _log_sanity_read_failure(
 
 def _knowledge_base_arguments(selection: dict[str, Any]) -> dict[str, Any]:
     return {"knowledgeBase": selection["kb_id"], "paths": selection["paths"]}
+
+
+def _knowledge_base_read_request(
+    available: set[str], selection: dict[str, Any]
+) -> tuple[str, dict[str, Any]] | None:
+    if "kb_read" in available:
+        return "kb_read", {"paths": selection["paths"]}
+    if "knowledge_base_read" in available:
+        if not selection["kb_id"]:
+            return None
+        return "knowledge_base_read", _knowledge_base_arguments(selection)
+    raise RuntimeError("Sanity Context não oferece uma ferramenta de leitura da base")
 
 
 def _tool_text(result: Any) -> str:
