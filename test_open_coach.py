@@ -7,6 +7,7 @@ from open_coach import (
     NO_EVIDENCE,
     OpenCoachService,
     _knowledge_base_arguments,
+    _knowledge_base_read_request,
     _tool_entries,
 )
 
@@ -30,6 +31,20 @@ class FakeGenerator:
 
 
 class OpenCoachServiceTests(unittest.TestCase):
+    def test_read_uses_paths_only_when_kb_read_is_available(self):
+        selection = {"kb_id": "", "paths": ["order_lifecycle", "endpoints"]}
+        self.assertEqual(
+            _knowledge_base_read_request({"kb_read", "knowledge_base_read"}, selection),
+            ("kb_read", {"paths": ["order_lifecycle", "endpoints"]}),
+        )
+
+    def test_read_preserves_legacy_arguments(self):
+        selection = {"kb_id": "kb123", "paths": ["order_lifecycle"]}
+        self.assertEqual(
+            _knowledge_base_read_request({"knowledge_base_read"}, selection),
+            ("knowledge_base_read", {"knowledgeBase": "kb123", "paths": ["order_lifecycle"]}),
+        )
+
     def test_gemini_string_false_does_not_claim_evidence(self):
         coach = GeminiCoach("test-key")
         with patch.object(
