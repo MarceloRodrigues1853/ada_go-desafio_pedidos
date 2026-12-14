@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
@@ -218,15 +220,63 @@ class SanityContextRetriever:
                     if not selection["kb_id"] or not selection["paths"]:
                         return []
                     stage = "sanity_read"
-                    result = await client.call_tool(
-                        "knowledge_base_read",
-                        _knowledge_base_arguments(selection),
-                    )
+                    try:
+                        result = await client.call_tool(
+                            "knowledge_base_read",
+                            _knowledge_base_arguments(selection),
+                        )
+                    except Exception as error:
+                        _log_sanity_read_failure(selection, "call_failed", error)
+                        raise
                     if result.is_error:
+                        _log_sanity_read_failure(selection, "tool_error")
                         raise RuntimeError("Sanity Context recusou knowledge_base_read")
+                    if not any(getattr(block, "text", None) for block in result.content):
+                        _log_sanity_read_failure(selection, "no_text")
                     return _tool_entries(result, selection["paths"])
         except Exception as error:
             raise OpenCoachStepError(stage, error) from error
+
+
+def _log_sanity_read_failure(
+    selection: dict[str, Any], outcome: str, error: BaseException | None = None
+) -> None:
+    # The router selects these strings from model output. Log fingerprints only.
+    def fingerprint(value: str) -> str:
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+
+    http_statuses: set[int] = set()
+    rpc_codes: set[int] = set()
+    pending = [error] if error is not None else []
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        response = getattr(current, "response", None)
+        status = getattr(response, "status_code", None)
+        if type(status) is int and 100 <= status <= 599:
+            http_statuses.add(status)
+        rpc_code = getattr(getattr(current, "error", None), "code", None)
+        if type(rpc_code) is int and -32768 <= rpc_code <= -32000:
+            rpc_codes.add(rpc_code)
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        if current.__context__ is not None:
+            pending.append(current.__context__)
+
+    logging.getLogger(__name__).warning(
+        "open_coach stage=sanity_read outcome=%s kb_ref=%s path_refs=%s "
+        "http_statuses=%s rpc_codes=%s",
+        outcome,
+        fingerprint(selection["kb_id"]),
+        [fingerprint(path) for path in selection["paths"]],
+        sorted(http_statuses),
+        sorted(rpc_codes),
+    )
 
 
 def _knowledge_base_arguments(selection: dict[str, Any]) -> dict[str, Any]:
